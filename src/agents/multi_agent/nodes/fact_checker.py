@@ -277,9 +277,12 @@ def run_fact_checker_node(state: AgentState) -> Dict[str, Any]:
         )
 
         # ---- ETAPA 2: recuperación de evidencia POR CLAIM ----
+        user_premise = (state.get("user_post_idea") or "").strip()
         claims_with_evidence = []
         for i, claim in enumerate(claims, 1):
             evidence = _gather_evidence(claim, org_urn, state.get("link_url"))
+            if user_premise:
+                evidence = f"[user_brief_premise] Premisa autorizada por el usuario en el prompt: {user_premise}\n{evidence}"
             claims_with_evidence.append(
                 f"### Claim {i} ({claim.claim_type}):\n\"{claim.claim}\"\n**Evidencia recuperada:**\n{evidence}\n"
             )

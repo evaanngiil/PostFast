@@ -34,20 +34,24 @@ export function useSkills({ authToken, orgUrn, showToast }: UseSkillsDeps) {
         const data = await res.json();
         setSkills(data);
         if (data.length > 0) {
+          const validIds = new Set(data.map((s: any) => s.id));
           const base = data.find((s: any) => s.name?.includes("Guía de Estilo y Generación") || s.name?.toLowerCase().includes("(base)"));
           const target = base || data[0];
           setActiveWorkspaceSkill(target);
           setWorkspaceSkillName((target.name || "").replace(/\s*\((?:Base|BASE)\)/gi, "").trim());
           setWorkspaceSkillDesc(target.description || "");
           setWorkspaceSkillMarkdown(target.markdown_content || "");
-          if (base) {
-            setSelectedSkillIds((prev) => (prev.length === 0 ? [base.id] : prev.includes(base.id) ? prev : [base.id, ...prev]));
-          }
+          setSelectedSkillIds((prev) => {
+            const validPrev = prev.filter((id) => validIds.has(id));
+            if (validPrev.length > 0) return validPrev;
+            return base ? [base.id] : [];
+          });
         } else {
           setActiveWorkspaceSkill(null);
           setWorkspaceSkillName("");
           setWorkspaceSkillDesc("");
           setWorkspaceSkillMarkdown("");
+          setSelectedSkillIds([]);
         }
       }
     } catch (err) { console.error(err); }

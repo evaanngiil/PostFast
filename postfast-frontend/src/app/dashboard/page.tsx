@@ -283,6 +283,13 @@ export default function PostFastDashboard() {
           };
         });
         setCompanies(mapped);
+        const personalOrg = mapped.find((c) => c.is_personal);
+        if (personalOrg?.logo_url) {
+          setUserInfo((prev) => ({
+            ...prev,
+            picture: prev?.picture || personalOrg.logo_url,
+          }));
+        }
         if (mapped.length > 0) {
           const savedUrn = localStorage.getItem("postfast_active_org_urn");
           const found = mapped.find((c) => c.urn === savedUrn);

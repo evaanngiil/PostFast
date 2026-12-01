@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
   Globe,
   MoreHorizontal,
@@ -20,6 +20,8 @@ import {
   Bookmark,
 } from "lucide-react";
 import type { CompanyAccount, UserInfo } from "../layout/AppHeader";
+
+const FALLBACK_PERSONAL_AVATAR = "/assets/personal-avatar.jpg";
 
 interface LinkedInCardProps {
   content: string;
@@ -52,10 +54,11 @@ export default function LinkedInCard({
 }: LinkedInCardProps) {
   const [isExpanded, setIsExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [useFallbackAvatar, setUseFallbackAvatar] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
   const [previewDevice, setPreviewDevice] = useState<"desktop" | "mobile">("desktop");
 
-  // Determine author display data
+  // Determine author display data (always using personal avatar in the LinkedIn card)
   const isPersonal = selectedCompany?.is_personal ?? true;
   const authorName = isPersonal
     ? userInfo?.name || selectedCompany?.name || "Usuario"
@@ -63,9 +66,16 @@ export default function LinkedInCard({
   const authorSubtitle = isPersonal
     ? "Profesional en LinkedIn"
     : "Página de empresa oficial";
-  const authorAvatar = isPersonal
-    ? userInfo?.picture || selectedCompany?.logo_url
-    : selectedCompany?.logo_url || userInfo?.picture;
+  const primaryPersonalAvatar =
+    userInfo?.picture ||
+    (selectedCompany?.is_personal ? selectedCompany?.logo_url : undefined) ||
+    FALLBACK_PERSONAL_AVATAR;
+  const authorAvatar = useFallbackAvatar ? FALLBACK_PERSONAL_AVATAR : primaryPersonalAvatar;
+
+  useEffect(() => {
+    setUseFallbackAvatar(false);
+    setAvatarError(false);
+  }, [primaryPersonalAvatar]);
 
   // Character calculations
   const fullText = [content, cta, hashtags.join(" ")].filter(Boolean).join("\n\n");
@@ -151,16 +161,19 @@ export default function LinkedInCard({
               <img
                 src={authorAvatar}
                 alt={authorName}
-                onError={() => setAvatarError(true)}
-                className={`w-11 h-11 2xl:w-12 2xl:h-12 object-cover border border-slate-200 shrink-0 ${
-                  isPersonal ? "rounded-full" : "rounded-lg"
-                }`}
+                referrerPolicy="no-referrer"
+                onError={() => {
+                  if (!useFallbackAvatar && authorAvatar !== FALLBACK_PERSONAL_AVATAR) {
+                    setUseFallbackAvatar(true);
+                  } else {
+                    setAvatarError(true);
+                  }
+                }}
+                className="w-11 h-11 2xl:w-12 2xl:h-12 object-cover border border-slate-200 shrink-0 rounded-full"
               />
             ) : (
               <div
-                className={`w-11 h-11 2xl:w-12 2xl:h-12 bg-brand-charcoal text-white font-bold flex items-center justify-center text-sm uppercase shrink-0 ${
-                  isPersonal ? "rounded-full" : "rounded-lg"
-                }`}
+                className="w-11 h-11 2xl:w-12 2xl:h-12 bg-brand-charcoal text-white font-bold flex items-center justify-center text-sm uppercase shrink-0 rounded-full"
               >
                 {authorName.slice(0, 2)}
               </div>
