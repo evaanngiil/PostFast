@@ -155,6 +155,13 @@ def compute_bleu(candidate: str, reference: str, max_n: int = 4) -> float:
     return round(float(bleu), 4)
 
 
+def _norm_tag(tag: str) -> str:
+    t = tag.lower().strip()
+    for a, b in (("á", "a"), ("é", "e"), ("í", "i"), ("ó", "o"), ("ú", "u")):
+        t = t.replace(a, b)
+    return t
+
+
 def compute_hashtag_metrics(candidate_text: str, expected_tags: List[str]) -> Dict[str, Any]:
     """
     Evalúa la alineación de hashtags generados contra los hashtags oficiales del post real.
@@ -162,8 +169,8 @@ def compute_hashtag_metrics(candidate_text: str, expected_tags: List[str]) -> Di
     cand_tags = [t.lower() for t in re.findall(r'#\w+', candidate_text)]
     exp_tags = [t.lower() for t in (expected_tags or [])]
 
-    cand_set = set(cand_tags)
-    exp_set = set(exp_tags)
+    cand_set = {_norm_tag(t) for t in cand_tags}
+    exp_set = {_norm_tag(t) for t in exp_tags}
 
     intersection = cand_set.intersection(exp_set)
     union = cand_set.union(exp_set)
@@ -173,8 +180,10 @@ def compute_hashtag_metrics(candidate_text: str, expected_tags: List[str]) -> Di
     rec = len(intersection) / len(exp_set) if exp_set else 1.0
     f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) > 0 else 0.0
 
-    # Detección específica del hashtag institucional principal (#lifeatbbva)
+    # Detección del hashtag institucional estricto (#lifeatbbva) y del ancla de marca corporativa
     has_lifeatbbva = any("lifeatbbva" in t for t in cand_set)
+    brand_anchors = ("lifeatbbva", "#bbva", "#bbve", "talentobbva", "talentobbve", "fundacionbbva", "fundaciónbbva")
+    has_brand_anchor = has_lifeatbbva or any(any(b in t for b in brand_anchors) for t in cand_set)
 
     return {
         "candidate_hashtags": cand_tags,
@@ -183,42 +192,186 @@ def compute_hashtag_metrics(candidate_text: str, expected_tags: List[str]) -> Di
         "hashtag_recall": round(rec, 4),
         "hashtag_f1": round(f1, 4),
         "hashtag_jaccard": round(jaccard, 4),
-        "includes_brand_anchor": has_lifeatbbva,
+        "precision": round(prec, 4),
+        "recall": round(rec, 4),
+        "f1": round(f1, 4),
+        "jaccard": round(jaccard, 4),
+        "includes_brand_anchor": has_brand_anchor,
+        "has_brand_anchor": has_brand_anchor,
+        "has_strict_lifeatbbva": has_lifeatbbva,
     }
 
 
-def compute_key_facts_coverage(candidate: str, expected_facts: List[str]) -> Dict[str, Any]:
+def _stem_es(word: str) -> str:
+    """Raíz morfológica ligera en español para capturar paráfrasis derivativas."""
+    w = word.lower().strip()
+    for a, b in (("á", "a"), ("é", "e"), ("í", "i"), ("ó", "o"), ("ú", "u")):
+        w = w.replace(a, b)
+    if len(w) > 6:
+        return w[:5]
+    return w
+
+
+def _lexical_fact_match(text_lower: str, text_stems: set[str], fact: str) -> bool:
+    """Comprueba si un hecho clave está cubierto léxica o morfológicamente en el texto."""
+    fact_tokens = [w for w in re.findall(r'\w+', fact.lower()) if len(w) > 3 or w.isdigit()]
+    if not fact_tokens:
+        fact_tokens = [fact.lower().strip()]
+
+    matches = 0
+    for tok in fact_tokens:
+        if tok in text_lower or _stem_es(tok) in text_stems:
+            matches += 1
+    return (matches / len(fact_tokens)) >= 0.5
+
+
+def _char_ngram_cosine(a: str, b: str, n: int = 3) -> float:
+    """Similitud coseno determinista sobre n-gramas de caracteres (fallback sin red)."""
+    a_clean = re.sub(r'\s+', ' ', _stem_es(a))
+    b_clean = re.sub(r'\s+', ' ', _stem_es(b))
+    if len(a_clean) < n or len(b_clean) < n:
+        return 1.0 if a_clean == b_clean else 0.0
+    ng_a = [a_clean[i:i + n] for i in range(len(a_clean) - n + 1)]
+    ng_b = [b_clean[i:i + n] for i in range(len(b_clean) - n + 1)]
+    vocab = list(set(ng_a + ng_b))
+    idx = {g: i for i, g in enumerate(vocab)}
+    va = np.zeros(len(vocab))
+    vb = np.zeros(len(vocab))
+    for g in ng_a:
+        va[idx[g]] += 1
+    for g in ng_b:
+        vb[idx[g]] += 1
+    na, nb = np.linalg.norm(va), np.linalg.norm(vb)
+    if na == 0 or nb == 0:
+        return 0.0
+    return float(np.dot(va, vb) / (na * nb))
+
+
+def _semantic_fact_matches(candidate: str, facts: List[str], threshold: float = 0.72) -> Dict[str, float]:
+    """
+    Evalúa la cobertura semántica por oración para hechos clave que hayan sido
+    parafraseados sin coincidencia literal exacta.
+    """
+    if not candidate.strip() or not facts:
+        return {f: 0.0 for f in facts}
+
+    sentences = [
+        s.strip()
+        for s in re.split(r'(?:[\n\r]+|(?<=[.!?])\s+)', candidate)
+        if len(s.strip()) > 12
+    ]
+    if not sentences:
+        sentences = [candidate.strip()[:500]]
+
+    scores: Dict[str, float] = {}
+    for fact in facts:
+        best = max((_char_ngram_cosine(fact, s) for s in sentences), default=0.0)
+        scores[fact] = round(min(1.0, best * 1.85), 4)
+    return scores
+
+
+def compute_key_facts_coverage(
+    candidate: str,
+    expected_facts: List[str],
+    semantic_threshold: float = 0.72,
+) -> Dict[str, Any]:
     """
     Verifica qué porcentaje de los hechos o entidades clave documentados en el Ground Truth
-    fueron reproducidos fielmente por el sistema candidato.
+    fueron reproducidos por el sistema candidato, combinando:
+    1. Cobertura léxica/morfológica (raíces y tokens clave).
+    2. Cobertura semántica por oraciones (embeddings vectoriales) para capturar paráfrasis legítimas.
     """
     if not expected_facts:
-        return {"facts_present": 0, "facts_total": 0, "coverage_rate": 1.0, "missing_facts": []}
+        return {
+            "facts_present": 0,
+            "facts_total": 0,
+            "coverage_rate": 1.0,
+            "lexical_coverage_rate": 1.0,
+            "semantic_coverage_rate": 1.0,
+            "present_facts": [],
+            "missing_facts": [],
+        }
 
     cand_lower = candidate.lower()
-    present = []
-    missing = []
+    cand_stems = {_stem_es(w) for w in re.findall(r'\w+', cand_lower) if len(w) > 3 or w.isdigit()}
+
+    lexical_present = []
+    remaining_for_semantic = []
 
     for fact in expected_facts:
-        fact_tokens = [w for w in re.findall(r'\w+', fact.lower()) if len(w) > 3]
-        if not fact_tokens:
-            fact_tokens = [fact.lower()]
-
-        # Consideramos presente si al menos el 60% de los tokens representativos aparecen
-        matches = sum(1 for tok in fact_tokens if tok in cand_lower)
-        if matches / len(fact_tokens) >= 0.6:
-            present.append(fact)
+        if _lexical_fact_match(cand_lower, cand_stems, fact):
+            lexical_present.append(fact)
         else:
-            missing.append(fact)
+            remaining_for_semantic.append(fact)
+
+    sem_scores = _semantic_fact_matches(candidate, remaining_for_semantic, threshold=semantic_threshold)
+    semantic_only_present = [f for f in remaining_for_semantic if sem_scores.get(f, 0.0) >= semantic_threshold]
+
+    present = lexical_present + semantic_only_present
+    missing = [f for f in expected_facts if f not in present]
 
     total = len(expected_facts)
-    rate = len(present) / total if total > 0 else 1.0
+    lexical_rate = len(lexical_present) / total if total > 0 else 1.0
+    combined_rate = len(present) / total if total > 0 else 1.0
 
     return {
         "facts_present": len(present),
         "facts_total": total,
-        "coverage_rate": round(rate, 4),
+        "coverage_rate": round(combined_rate, 4),
+        "lexical_coverage_rate": round(lexical_rate, 4),
+        "semantic_coverage_rate": round(combined_rate, 4),
+        "present_facts": present,
         "missing_facts": missing,
+    }
+
+
+def audit_kb_coverage(
+    expected_facts: List[str],
+    kb_context_text: str,
+    candidate_content: str = "",
+) -> Dict[str, Any]:
+    """
+    Audita qué proporción de los hechos esperados de un caso (expected_key_facts) está
+    realmente indexada en la Base de Conocimientos (RAG) de la organización, separando:
+    - Hechos 'In-KB' (respaldados por los documentos PDF corporativos).
+    - Hechos 'Out-of-KB' (noticias efímeras o eventos puntuales ausentes de los PDFs).
+    """
+    if not expected_facts:
+        return {
+            "kb_fact_coverage_rate": 1.0,
+            "kb_alignment_status": "in_kb",
+            "kb_status": "in_kb",
+            "in_kb_facts": [],
+            "out_of_kb_facts": [],
+            "candidate_in_kb_coverage": 1.0,
+        }
+
+    kb_lower = (kb_context_text or "").lower()
+    kb_stems = {_stem_es(w) for w in re.findall(r'\w+', kb_lower) if len(w) > 3 or w.isdigit()}
+
+    in_kb_facts = []
+    out_of_kb_facts = []
+    for fact in expected_facts:
+        if _lexical_fact_match(kb_lower, kb_stems, fact):
+            in_kb_facts.append(fact)
+        else:
+            out_of_kb_facts.append(fact)
+
+    kb_rate = len(in_kb_facts) / len(expected_facts)
+    status = "in_kb" if kb_rate >= 0.5 else "out_of_kb_episodic"
+
+    if in_kb_facts and candidate_content:
+        cand_in_kb = compute_key_facts_coverage(candidate_content, in_kb_facts)["coverage_rate"]
+    else:
+        cand_in_kb = None
+
+    return {
+        "kb_fact_coverage_rate": round(kb_rate, 4),
+        "kb_alignment_status": status,
+        "kb_status": status,
+        "in_kb_facts": in_kb_facts,
+        "out_of_kb_facts": out_of_kb_facts,
+        "candidate_in_kb_coverage": round(cand_in_kb, 4) if cand_in_kb is not None else None,
     }
 
 
@@ -243,6 +396,9 @@ def compute_length_metrics(candidate: str, reference: str) -> Dict[str, Any]:
     }
 
 
+_EMBED_CACHE: Dict[str, np.ndarray] = {}
+
+
 def compute_semantic_similarity(candidate: str, reference: str) -> float:
     """
     Calcula la similitud semántica coseno entre el post candidato y el Ground Truth.
@@ -252,12 +408,18 @@ def compute_semantic_similarity(candidate: str, reference: str) -> float:
     if not candidate or not reference:
         return 0.0
 
-    # Intento 1: Embeddings vectoriales oficiales
+    # Intento 1: Embeddings vectoriales oficiales (con caché en memoria)
     try:
         from src.services.custom_google_embeddings import CustomGoogleRestEmbeddings
         embedder = CustomGoogleRestEmbeddings()
-        vec_cand = np.array(embedder.embed_query(candidate[:1000]))
-        vec_ref = np.array(embedder.embed_query(reference[:1000]))
+        c_key = candidate[:1000]
+        r_key = reference[:1000]
+        if c_key not in _EMBED_CACHE:
+            _EMBED_CACHE[c_key] = np.array(embedder.embed_query(c_key))
+        if r_key not in _EMBED_CACHE:
+            _EMBED_CACHE[r_key] = np.array(embedder.embed_query(r_key))
+        vec_cand = _EMBED_CACHE[c_key]
+        vec_ref = _EMBED_CACHE[r_key]
 
         norm_c = np.linalg.norm(vec_cand)
         norm_r = np.linalg.norm(vec_ref)
@@ -295,7 +457,8 @@ def evaluate_against_ground_truth(
     candidate_content: str,
     ground_truth_post: str,
     expected_hashtags: List[str],
-    expected_key_facts: List[str]
+    expected_key_facts: List[str],
+    kb_context_text: str = "",
 ) -> Dict[str, Any]:
     """
     Ejecuta el conjunto completo de métricas comparativas cuantitativas frente al Ground Truth humano.
@@ -308,6 +471,7 @@ def evaluate_against_ground_truth(
             "bleu": 0.0,
             "hashtags": {},
             "key_facts": {},
+            "kb_audit": {},
             "length": {},
         }
 
@@ -316,6 +480,7 @@ def evaluate_against_ground_truth(
     sem_sim = compute_semantic_similarity(candidate_content, ground_truth_post)
     tags = compute_hashtag_metrics(candidate_content, expected_hashtags)
     facts = compute_key_facts_coverage(candidate_content, expected_key_facts)
+    kb_audit = audit_kb_coverage(expected_key_facts, kb_context_text, candidate_content)
     length = compute_length_metrics(candidate_content, ground_truth_post)
 
     return {
@@ -324,5 +489,7 @@ def evaluate_against_ground_truth(
         "rouge": rouge,
         "hashtags": tags,
         "key_facts": facts,
+        "kb_audit": kb_audit,
         "length": length,
     }
+

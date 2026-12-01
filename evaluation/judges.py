@@ -1,21 +1,31 @@
 """
-Juez LLM ciego para la evaluación comparativa (pairwise, aleatorizado).
+Juez LLM ciego para la evaluación comparativa (pairwise, aleatorizado y panel multi-juez).
 
 Metodología anti-sesgo:
-- El juez usa un modelo DISTINTO al generador (JUDGE_LLM) para mitigar la
+- El juez usa modelos DISTINTOS al generador (`JUDGE_LLM` / panel de jueces) para mitigar la
   auto-preferencia.
 - Comparación por pares con orden A/B aleatorizado por caso (mitiga el sesgo
   de posición) y sin revelar qué sistema produjo cada texto.
+- Soporte de Jurado Multi-Juez (*Jury of LLMs*) con inversión cruzada de posición (A/B vs B/A)
+  y cálculo del coeficiente Kappa de Cohen (acuerdo inter-juez).
 - Rúbrica cerrada de 5 dimensiones puntuadas 1-5 + veredicto global.
 """
+import os
 import random
-from typing import Dict, Any
+from collections import Counter
+from typing import Dict, Any, List
 
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
 from src.core.constants import JUDGE_LLM, GENAI_API_KEY
 from src.core.logger import logger
+
+DEFAULT_JURY_MODELS = [
+    m.strip()
+    for m in os.getenv("AIPOST_JURY_MODELS", f"{JUDGE_LLM},gemini-2.5-flash").split(",")
+    if m.strip()
+]
 
 
 class DimensionScores(BaseModel):
@@ -64,46 +74,34 @@ Responde en el formato estructurado solicitado.
 """
 
 
-def judge_pair(
+def _single_judge_pass(
+    model_name: str,
     prompt: str,
     output_1: str,
     output_2: str,
     company_context: str,
     system_1: str,
     system_2: str,
-    rng: random.Random | None = None,
-    audit_1: str = "No disponible.",
-    audit_2: str = "No disponible.",
+    flipped: bool,
+    audit_1: str,
+    audit_2: str,
 ) -> Dict[str, Any]:
-    """
-    Compara dos salidas a ciegas con orden aleatorizado.
-
-    :param audit_1/audit_2: resumen de la auditoría factual objetiva de cada
-           salida (simétrica: el mismo auditor CRAG evalúa ambas).
-    :returns: Dict con winner_system (nombre real del sistema ganador o 'TIE'),
-              puntuaciones por dimensión mapeadas a cada sistema y la justificación.
-    """
-    rng = rng or random.Random()
-    flipped = rng.random() < 0.5
+    """Ejecuta una pasada individual de un modelo juez con un orden A/B dado."""
     post_a, post_b = (output_2, output_1) if flipped else (output_1, output_2)
     sys_a, sys_b = (system_2, system_1) if flipped else (system_1, system_2)
     audit_a, audit_b = (audit_2, audit_1) if flipped else (audit_1, audit_2)
 
-    llm = ChatGoogleGenerativeAI(model=JUDGE_LLM, google_api_key=GENAI_API_KEY, temperature=0.0)
+    llm = ChatGoogleGenerativeAI(model=model_name, google_api_key=GENAI_API_KEY, temperature=0.0)
     structured = llm.with_structured_output(PairVerdict)
 
-    try:
-        verdict = structured.invoke(JUDGE_PROMPT.format(
-            company_context=company_context[:10000],
-            prompt=prompt,
-            post_a=post_a[:4000],
-            post_b=post_b[:4000],
-            audit_a=audit_a,
-            audit_b=audit_b,
-        ))
-    except Exception as exc:
-        logger.error("[judge] Fallo del juez LLM: %s", exc)
-        return {"error": str(exc)}
+    verdict = structured.invoke(JUDGE_PROMPT.format(
+        company_context=company_context[:10000],
+        prompt=prompt,
+        post_a=post_a[:4000],
+        post_b=post_b[:4000],
+        audit_a=audit_a,
+        audit_b=audit_b,
+    ))
 
     winner_letter = verdict.winner.strip().upper()
     if winner_letter == "A":
@@ -121,5 +119,122 @@ def judge_pair(
             sys_b: verdict.scores_b.model_dump(),
         },
         "rationale": verdict.rationale,
-        "judge_model": JUDGE_LLM,
+        "judge_model": model_name,
     }
+
+
+def compute_cohens_kappa(votes_j1: List[str], votes_j2: List[str]) -> Dict[str, Any]:
+    """
+    Calcula el coeficiente Kappa de Cohen (acuerdo inter-juez corrigiendo el azar)
+    y la tasa de acuerdo directo entre dos jueces sobre una lista de duelos.
+    """
+    if not votes_j1 or not votes_j2 or len(votes_j1) != len(votes_j2):
+        return {"cohens_kappa": 0.0, "agreement_rate": 0.0, "n_pairs": 0}
+
+    n = len(votes_j1)
+    categories = sorted(set(votes_j1) | set(votes_j2))
+    observed_matches = sum(1 for v1, v2 in zip(votes_j1, votes_j2) if v1 == v2)
+    p_o = observed_matches / n
+
+    counts_1 = Counter(votes_j1)
+    counts_2 = Counter(votes_j2)
+    p_e = sum((counts_1[c] / n) * (counts_2[c] / n) for c in categories)
+
+    if abs(1.0 - p_e) < 1e-9:
+        kappa = 1.0 if abs(p_o - 1.0) < 1e-9 else 0.0
+    else:
+        kappa = (p_o - p_e) / (1.0 - p_e)
+
+    return {
+        "cohens_kappa": round(float(kappa), 4),
+        "agreement_rate": round(float(p_o), 4),
+        "expected_chance_agreement": round(float(p_e), 4),
+        "n_pairs": n,
+    }
+
+
+def judge_pair(
+    prompt: str,
+    output_1: str,
+    output_2: str,
+    company_context: str,
+    system_1: str,
+    system_2: str,
+    rng: random.Random | None = None,
+    audit_1: str = "No disponible.",
+    audit_2: str = "No disponible.",
+    judge_models: List[str] | None = None,
+) -> Dict[str, Any]:
+    """
+    Compara dos salidas a ciegas con orden aleatorizado. Si se especifican varios
+    modelos en `judge_models`, ejecuta un Panel Multi-Juez con inversión cruzada de
+    posición (A/B en el juez 1, B/A en el juez 2) para eliminar el sesgo posicional.
+    """
+    rng = rng or random.Random()
+    base_flipped = rng.random() < 0.5
+    models = judge_models if judge_models else [JUDGE_LLM]
+
+    jury_votes = []
+    for idx, model_name in enumerate(models):
+        # Inversión cruzada de orden en jueces pares/impares para neutralizar sesgo A/B
+        pass_flipped = base_flipped if (idx % 2 == 0) else (not base_flipped)
+        try:
+            res = _single_judge_pass(
+                model_name=model_name,
+                prompt=prompt,
+                output_1=output_1,
+                output_2=output_2,
+                company_context=company_context,
+                system_1=system_1,
+                system_2=system_2,
+                flipped=pass_flipped,
+                audit_1=audit_1,
+                audit_2=audit_2,
+            )
+            jury_votes.append(res)
+        except Exception as exc:
+            logger.error("[judge] Fallo del juez LLM (%s): %s", model_name, exc)
+
+    if not jury_votes:
+        return {"error": "Todos los modelos del jurado fallaron."}
+
+    if len(jury_votes) == 1:
+        single = jury_votes[0]
+        single["jury_votes"] = jury_votes
+        single["unanimous"] = True
+        return single
+
+    # Agregación del panel de jueces: voto mayoritario + promedio de dimensiones
+    dims = ["brand_fidelity", "factual_grounding", "linkedin_craft", "originality", "strategic_value"]
+    agg_scores: Dict[str, Dict[str, float]] = {system_1: {}, system_2: {}}
+    for sys_name in (system_1, system_2):
+        for d in dims:
+            vals = [v["scores"][sys_name][d] for v in jury_votes if sys_name in v.get("scores", {})]
+            agg_scores[sys_name][d] = round(sum(vals) / len(vals), 2) if vals else 0.0
+
+    vote_counts = Counter(v["winner_system"] for v in jury_votes)
+    top_two = vote_counts.most_common(2)
+    if len(top_two) == 1 or top_two[0][1] > top_two[1][1]:
+        final_winner = top_two[0][0]
+    else:
+        # Desempate por puntuación total media en las 5 dimensiones
+        tot_1 = sum(agg_scores[system_1].values())
+        tot_2 = sum(agg_scores[system_2].values())
+        if abs(tot_1 - tot_2) < 0.25:
+            final_winner = "TIE"
+        else:
+            final_winner = system_1 if tot_1 > tot_2 else system_2
+
+    unanimous = len(set(v["winner_system"] for v in jury_votes)) == 1
+    combined_rationale = " | ".join(f"[{v['judge_model']}] {v['rationale']}" for v in jury_votes)
+
+    return {
+        "winner_system": final_winner,
+        "flipped": base_flipped,
+        "scores": agg_scores,
+        "rationale": combined_rationale,
+        "judge_model": "+".join(v["judge_model"] for v in jury_votes),
+        "jury_votes": jury_votes,
+        "unanimous": unanimous,
+    }
+

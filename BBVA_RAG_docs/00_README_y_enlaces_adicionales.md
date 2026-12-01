@@ -39,4 +39,4 @@ BBVA no publica su manual de identidad de marca completo como PDF de acceso púb
 
 1. Descarga los PDFs de la sección "Enlaces oficiales adicionales" en tu navegador y guárdalos en esta misma carpeta si quieres tenerlo todo junto.
 2. Los 3 archivos .txt ya están listos para trocear (chunking) e indexar en tu pipeline de RAG.
-3. Para los posts reales de LinkedIn de BBVA (necesarios como "ground truth"), al ser contenido de una plataforma con restricciones de scraping, te recomiendo recopilarlos manualmente navegando a https://www.linkedin.com/company/bbva/posts/ o usando la extensión Claude en Chrome si quieres que te ayude a extraer texto de publicaciones concretas mientras navegas por la página (puedo ayudarte con eso si me confirmas que quieres proceder así).
+3. Los posts reales de LinkedIn de BBVA (necesarios como "ground truth") se recopilan manualmente desde https://www.linkedin.com/company/bbva/posts/, ya que la plataforma restringe el scraping.

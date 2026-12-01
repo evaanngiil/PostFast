@@ -115,9 +115,19 @@ export default function Studio({
   const authorSubtitle = isPersonal
     ? "Profesional en LinkedIn"
     : "Página de Empresa Oficial";
-  const authorAvatar = isPersonal
-    ? userInfo?.picture || selectedCompany?.logo_url
-    : selectedCompany?.logo_url || userInfo?.picture;
+  const FALLBACK_PERSONAL_AVATAR = "/assets/personal-avatar.jpg";
+  const primaryPersonalAvatar =
+    userInfo?.picture ||
+    (selectedCompany?.is_personal ? selectedCompany?.logo_url : undefined) ||
+    FALLBACK_PERSONAL_AVATAR;
+  const [useFallbackAvatar, setUseFallbackAvatar] = React.useState(false);
+  const [avatarError, setAvatarError] = React.useState(false);
+  const authorAvatar = useFallbackAvatar ? FALLBACK_PERSONAL_AVATAR : primaryPersonalAvatar;
+
+  React.useEffect(() => {
+    setUseFallbackAvatar(false);
+    setAvatarError(false);
+  }, [primaryPersonalAvatar]);
 
   return (
     <div className="w-full max-w-[116rem] 2xl:max-w-[124rem] 3xl:max-w-[136rem] mx-auto px-3 sm:px-5 lg:px-6 xl:px-8 2xl:px-12 py-4 sm:py-6 2xl:py-8">
@@ -235,19 +245,23 @@ export default function Studio({
                 {/* Header: Author */}
                 <div className="p-4 pb-3 flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
-                    {authorAvatar ? (
+                    {authorAvatar && !avatarError ? (
                       <img
                         src={authorAvatar}
                         alt={authorName}
-                        className={`w-11 h-11 2xl:w-12 2xl:h-12 object-cover border border-slate-200 shrink-0 ${
-                          isPersonal ? "rounded-full" : "rounded-lg"
-                        }`}
+                        referrerPolicy="no-referrer"
+                        onError={() => {
+                          if (!useFallbackAvatar && authorAvatar !== FALLBACK_PERSONAL_AVATAR) {
+                            setUseFallbackAvatar(true);
+                          } else {
+                            setAvatarError(true);
+                          }
+                        }}
+                        className="w-11 h-11 2xl:w-12 2xl:h-12 object-cover border border-slate-200 shrink-0 rounded-full"
                       />
                     ) : (
                       <div
-                        className={`w-11 h-11 2xl:w-12 2xl:h-12 bg-brand-charcoal text-white font-bold flex items-center justify-center text-sm uppercase shrink-0 ${
-                          isPersonal ? "rounded-full" : "rounded-lg"
-                        }`}
+                        className="w-11 h-11 2xl:w-12 2xl:h-12 bg-brand-charcoal text-white font-bold flex items-center justify-center text-sm uppercase shrink-0 rounded-full"
                       >
                         {authorName.slice(0, 2)}
                       </div>

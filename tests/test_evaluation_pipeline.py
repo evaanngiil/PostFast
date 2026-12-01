@@ -105,3 +105,94 @@ def test_build_report_includes_ground_truth_section():
     assert "C4: Alta Complejidad × Alto Contexto" in report
     assert "### Muestra cualitativa comparativa (Caso representativo)" in report
     assert "Post Humano BBVA #LifeAtBBVA" in report
+
+
+def test_audit_kb_coverage_and_morphological_key_facts():
+    from evaluation.ground_truth_metrics import audit_kb_coverage, compute_key_facts_coverage
+
+    # Test morphological match: "transformación digital" vs "transformando digitalmente"
+    res = compute_key_facts_coverage(
+        "En BBVA estamos transformando digitalmente la banca con arquitecturas en la nube.",
+        ["transformación digital", "arquitectura cloud", "premio mejor banco"],
+    )
+    assert "transformación digital" in res["present_facts"]
+    assert res["coverage_rate"] > 0.0
+
+    # Test KB audit: in_kb vs out_of_kb_episodic
+    kb_text = "BBVA cuenta con más de 1.000 científicos de datos y una factoría de IA."
+    audit_in = audit_kb_coverage(
+        ["1.000 científicos de datos", "factoría de IA"],
+        kb_text,
+        "Nuestro equipo de 1.000 científicos de datos lidera la factoría de IA en BBVA.",
+    )
+    assert audit_in["kb_status"] == "in_kb"
+    assert audit_in["kb_fact_coverage_rate"] == 1.0
+    assert audit_in["candidate_in_kb_coverage"] == 1.0
+
+    audit_out = audit_kb_coverage(
+        ["Alianza OpenAI mayo 2024", "3.000 licencias ChatGPT Enterprise"],
+        kb_text,
+        "En BBVA impulsamos la inteligencia artificial con más de 1.000 científicos de datos.",
+    )
+    assert audit_out["kb_status"] == "out_of_kb_episodic"
+    assert audit_out["kb_fact_coverage_rate"] == 0.0
+
+
+def test_cohens_kappa_and_multijudge_report():
+    from evaluation.judges import compute_cohens_kappa
+
+    votes_1 = ["a", "a", "b", "a", "tie", "a"]
+    votes_2 = ["a", "a", "b", "a", "a", "a"]
+    kappa_stats = compute_cohens_kappa(votes_1, votes_2)
+    assert kappa_stats["n_pairs"] == 6
+    assert kappa_stats["agreement_rate"] >= 0.80
+    assert kappa_stats["cohens_kappa"] > 0.0
+
+    records = [
+        {
+            "case_id": "c1",
+            "title": "Caso In-KB",
+            "system": "aipost",
+            "casuistica": "C2",
+            "prompt": "p1",
+            "content": "Post AIPost #BBVA",
+            "ground_truth_post": "Post Humano #LifeAtBBVA",
+            "metrics": {
+                "ground_truth": {
+                    "semantic_similarity": 0.90,
+                    "rouge": {"rouge1_f1": 0.60, "rouge2_f1": 0.40, "rougeL_f1": 0.55},
+                    "bleu": 0.50,
+                    "hashtags": {"precision": 0.5, "recall": 0.5, "f1": 0.5, "has_brand_anchor": True},
+                    "key_facts": {"coverage_rate": 0.80, "lexical_coverage_rate": 0.60},
+                    "length": {"length_ratio": 1.0},
+                    "kb_audit": {
+                        "kb_status": "in_kb",
+                        "kb_fact_coverage_rate": 1.0,
+                        "candidate_in_kb_coverage": 0.80,
+                    },
+                }
+            },
+        }
+    ]
+    judgments = [
+        {
+            "case_id": "c1",
+            "title": "Caso In-KB",
+            "pair": ["aipost", "gemini_commercial"],
+            "winner_system": "aipost",
+            "unanimous": True,
+            "scores": {
+                "aipost": {"brand_alignment": 5, "factual_grounding": 5, "linkedin_craft": 5, "persuasion_clarity": 5},
+                "gemini_commercial": {"brand_alignment": 3, "factual_grounding": 2, "linkedin_craft": 4, "persuasion_clarity": 4},
+            },
+            "jury_votes": [
+                {"judge_model": "gemini-2.5-flash", "flipped": False, "winner_system": "aipost"},
+                {"judge_model": "gemini-3.1-flash-lite-preview", "flipped": True, "winner_system": "aipost"},
+            ],
+        }
+    ]
+    report = build_report(records, judgments=judgments, reference="aipost")
+    assert "### Auditoría de Cobertura Documental (Casos In-KB vs. Out-of-KB / Abstención Segura)" in report
+    assert "### Fiabilidad y Acuerdo Inter-Juez (Panel Multi-Juez con Inversión A/B)" in report
+    assert "Kappa de Cohen" in report
+

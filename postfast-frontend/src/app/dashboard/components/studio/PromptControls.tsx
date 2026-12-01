@@ -73,11 +73,19 @@ export default function PromptControls({
     return () => document.removeEventListener("mousedown", handleOutside);
   }, []);
 
+  const validSkillIds = React.useMemo(() => new Set(skills.map((s) => s.id)), [skills]);
+  const activeSelectedSkills = React.useMemo(
+    () => skills.filter((s) => selectedSkillIds.includes(s.id)),
+    [skills, selectedSkillIds]
+  );
+  const activeCount = activeSelectedSkills.length;
+
   const toggleSkill = (id: string) => {
-    if (selectedSkillIds.includes(id)) {
-      setSelectedSkillIds(selectedSkillIds.filter((sId) => sId !== id));
+    const cleanSelected = selectedSkillIds.filter((sId) => validSkillIds.has(sId));
+    if (cleanSelected.includes(id)) {
+      setSelectedSkillIds(cleanSelected.filter((sId) => sId !== id));
     } else {
-      setSelectedSkillIds([...selectedSkillIds, id]);
+      setSelectedSkillIds([...cleanSelected, id]);
     }
   };
 
@@ -211,7 +219,7 @@ export default function PromptControls({
         <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
           <span>Habilidades y directivas activas</span>
           <span className="text-[10px] font-normal text-slate-400">
-            {selectedSkillIds.length} seleccionada{selectedSkillIds.length === 1 ? "" : "s"}
+            {activeCount} seleccionada{activeCount === 1 ? "" : "s"}
           </span>
         </label>
         <button
@@ -221,9 +229,9 @@ export default function PromptControls({
           className="flex items-center justify-between px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-left text-slate-700 hover:bg-slate-100/70 transition-colors cursor-pointer"
         >
           <span className="truncate">
-            {selectedSkillIds.length === 0
+            {activeCount === 0
               ? "Seleccionar habilidades aplicables..."
-              : `${selectedSkillIds.length} directivas aplicadas al pipeline`}
+              : `${activeCount} directiva${activeCount === 1 ? "" : "s"} aplicada${activeCount === 1 ? "" : "s"} al pipeline`}
           </span>
           <ChevronDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
         </button>
@@ -256,34 +264,32 @@ export default function PromptControls({
         )}
 
         {/* Active skill chips */}
-        {selectedSkillIds.length > 0 && (
+        {activeCount > 0 && (
           <div className="flex flex-wrap gap-1.5 pt-1 max-h-24 overflow-y-auto custom-scroll">
-            {skills
-              .filter((s) => selectedSkillIds.includes(s.id))
-              .map((skill) => {
-                const isBase = skill.name.includes("Guía de Estilo y Generación") || skill.name.toLowerCase().includes("(base)");
-                return (
-                  <span
-                    key={skill.id}
-                    className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-md border ${
-                      isBase
-                        ? "bg-brand-teal-light text-brand-teal border-brand-teal-border font-semibold"
-                        : "bg-slate-50 text-slate-700 border-slate-200"
-                    }`}
+            {activeSelectedSkills.map((skill) => {
+              const isBase = skill.name.includes("Guía de Estilo y Generación") || skill.name.toLowerCase().includes("(base)");
+              return (
+                <span
+                  key={skill.id}
+                  className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-md border ${
+                    isBase
+                      ? "bg-brand-teal-light text-brand-teal border-brand-teal-border font-semibold"
+                      : "bg-slate-50 text-slate-700 border-slate-200"
+                  }`}
+                >
+                  {isBase && <ShieldCheck className="h-3 w-3 text-brand-teal shrink-0" />}
+                  <span className="font-semibold">{cleanSkillName(skill.name)}</span>
+                  <button
+                    type="button"
+                    onClick={() => toggleSkill(skill.id)}
+                    className="text-slate-400 hover:text-slate-600 ml-1 cursor-pointer"
+                    title={isBase ? "Desactivar directiva" : "Quitar directiva"}
                   >
-                    {isBase && <ShieldCheck className="h-3 w-3 text-brand-teal shrink-0" />}
-                    <span className="font-semibold">{cleanSkillName(skill.name)}</span>
-                    <button
-                      type="button"
-                      onClick={() => toggleSkill(skill.id)}
-                      className="text-slate-400 hover:text-slate-600 ml-1 cursor-pointer"
-                      title={isBase ? "Desactivar directiva" : "Quitar directiva"}
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                );
-              })}
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              );
+            })}
           </div>
         )}
       </div>
